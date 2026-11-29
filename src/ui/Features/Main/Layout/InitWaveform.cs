@@ -70,7 +70,7 @@ public class InitWaveform
                 if (row != null && !grown)
                 {
                     grown = true;
-                    row.Height = new GridLength(row.Height.Value + tracks.Height, GridUnitType.Pixel);
+                    row.Height = new GridLength(row.Height.Value + tracks.ViewportHeight, GridUnitType.Pixel);
                 }
             });
         }
@@ -573,8 +573,22 @@ public class InitWaveform
                     new RowDefinition(GridLength.Star) { MinHeight = 40 },
                 },
             };
-            Grid.SetRow(tracks, 0);
-            timelineGrid.Children.Add(tracks);
+            var trackScrollViewer = new ScrollViewer
+            {
+                Content = tracks,
+                MaxHeight = TimelineTracks.MaxViewportHeight,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                AllowAutoHide = false,
+            };
+            timelineGrid.SizeChanged += (_, e) =>
+            {
+                // A saved splitter position can leave less room than the default viewport.
+                // Scroll inside that space rather than painting over the waveform and toolbar.
+                trackScrollViewer.MaxHeight = Math.Min(TimelineTracks.MaxViewportHeight, Math.Max(0, e.NewSize.Height - 40));
+            };
+            Grid.SetRow(trackScrollViewer, 0);
+            timelineGrid.Children.Add(trackScrollViewer);
             Grid.SetRow(vm.AudioVisualizer, 1);
             timelineGrid.Children.Add(vm.AudioVisualizer);
 

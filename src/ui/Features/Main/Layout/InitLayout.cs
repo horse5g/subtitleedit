@@ -1212,7 +1212,7 @@ public static partial class InitLayout
 
         // set timeline height: the usual waveform plus the rows on top of it
         var timelineRow = contentGrid.RowDefinitions[2];
-        timelineRow.Height = new GridLength(WaveFormHeight + (timelineTracks?.Height ?? TimelineTracks.TotalHeight), GridUnitType.Pixel);
+        timelineRow.Height = new GridLength(WaveFormHeight + (timelineTracks?.ViewportHeight ?? TimelineTracks.TotalHeight), GridUnitType.Pixel);
 
         // Regrouping the rows or switching the thumbnails off adds or removes rows; the waveform
         // keeps its height and the timeline as a whole grows or shrinks instead.

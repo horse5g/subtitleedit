@@ -27575,8 +27575,9 @@ public partial class MainViewModel :
                 return;
             }
 
-            // check for large file size - cannot be a subtitle file
-            if (fileSize > 100_000_000)
+            // ASS/SSA effects and attachments can legitimately exceed 100 MB. Let their
+            // parsers validate these scripts instead of rejecting them by size alone.
+            if (fileSize > 100_000_000 && ext != ".ass" && ext != ".ssa")
             {
                 await MessageBox.Show(Window!, Se.Language.General.Error, Se.Language.Main.ErrorLoadLargeFile, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;

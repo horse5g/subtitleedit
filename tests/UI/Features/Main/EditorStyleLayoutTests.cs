@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -51,9 +52,10 @@ public class EditorStyleLayoutTests
             var tracks = Assert.Single(window.GetLogicalDescendants().OfType<TimelineTracks>());
             Assert.Contains(bottomContent, tracks.GetLogicalAncestors());
             Assert.Same(vm.AudioVisualizer, tracks.Source);
-            var timelineGrid = Assert.IsType<Grid>(tracks.GetLogicalParent());
+            var trackScrollViewer = Assert.IsType<ScrollViewer>(tracks.GetLogicalParent());
+            var timelineGrid = Assert.IsType<Grid>(trackScrollViewer.GetLogicalParent());
             Assert.Same(timelineGrid, vm.AudioVisualizer!.GetLogicalParent());
-            Assert.Equal(0, Grid.GetRow(tracks));
+            Assert.Equal(0, Grid.GetRow(trackScrollViewer));
             Assert.Equal(1, Grid.GetRow(vm.AudioVisualizer!));
         }
         finally
@@ -252,6 +254,8 @@ public class EditorStyleLayoutTests
     [AvaloniaFact]
     public void ALoadedOriginal_GetsARowOfItsOwn()
     {
+        using var settings = new SettingsScope("Waveform.TimelineShowThumbnails");
+        Se.Settings.Waveform.TimelineShowThumbnails = true;
         var (window, vm) = CreateMainViewModel();
         try
         {
@@ -436,6 +440,62 @@ public class EditorStyleLayoutTests
         finally
         {
             Se.Settings.Waveform.TimelineTrackFontSize = before;
+        }
+    }
+
+    [AvaloniaFact]
+    public void TallTrackStack_ScrollsVertically_WithoutMovingTheTimeAxis_AndTheLastRowCanBeDragged()
+    {
+        using var settings = new SettingsScope("Waveform.TimelineShowThumbnails");
+        Se.Settings.Waveform.TimelineShowThumbnails = false;
+        var (window, vm) = CreateMainViewModel();
+        try
+        {
+            for (var layer = 0; layer < 16; layer++)
+            {
+                vm.Subtitles.Add(new SubtitleLineViewModel
+                {
+                    Number = layer + 1, Text = $"Layer {layer}", Layer = layer,
+                    StartTime = TimeSpan.FromSeconds(2), EndTime = TimeSpan.FromSeconds(4),
+                });
+            }
+
+            var tracks = ShowTimeline(window, vm);
+            tracks.Grouping = TimelineTrackGrouping.Layer;
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var scroll = Assert.IsType<ScrollViewer>(tracks.GetLogicalParent());
+            Assert.Equal(16, tracks.TrackCount);
+            Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
+            Assert.True(vm.AudioVisualizer!.Bounds.Height >= 40);
+
+            var timePosition = vm.AudioVisualizer.StartPositionSeconds;
+            var point = scroll.TranslatePoint(new Point(600, scroll.Viewport.Height / 2), window)!.Value;
+            window.MouseWheel(point, new Vector(0, -1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(scroll.Offset.Y > 0);
+            Assert.Equal(timePosition, vm.AudioVisualizer.StartPositionSeconds);
+
+            scroll.Offset = new Vector(0, scroll.Extent.Height - scroll.Viewport.Height);
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var lastRowY = 15 * (TimelineTracks.CompactSubtitleRowHeight + TimelineTracks.RowGap) + 10;
+            Assert.Same(vm.Subtitles[15], tracks.HitTestParagraph(new Point(300, lastRowY)));
+            var lastRowPoint = tracks.TranslatePoint(new Point(300, lastRowY), window)!.Value;
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            using (var frame = window.CaptureRenderedFrame())
+            {
+                frame!.Save(System.IO.Path.Combine(AppContext.BaseDirectory, "TimelineStack.preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+            }
+            Assert.Same(tracks, window.InputHitTest(lastRowPoint));
+            Drag(window, tracks, new Point(300, lastRowY), new Point(400, lastRowY));
+
+            Assert.Equal(3, vm.Subtitles[15].StartTime.TotalSeconds, 1);
+            Assert.All(vm.Subtitles.Take(15), line => Assert.Equal(TimeSpan.FromSeconds(2), line.StartTime));
+        }
+        finally
+        {
+            CloseWindow(window, vm);
         }
     }
 

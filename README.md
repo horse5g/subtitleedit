@@ -2,6 +2,11 @@
 
 The subtitle editor :)
 
+This fork adds stacked rows for overlapping subtitles within each layer, actor or style,
+vertical scrolling for large track stacks, and support for ASS/SSA scripts larger than 100 MB.
+Build this repository's source to use these customizations. See the
+[timeline controls](docs/features/main-window.md#layouts) for grouping and editing instructions.
+
 ---
 
 ## 🌐 Documentation & FAQ

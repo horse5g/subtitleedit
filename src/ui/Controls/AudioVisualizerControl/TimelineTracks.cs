@@ -65,9 +65,9 @@ public class TimelineTracks : Control, IDisposable
     /// <summary>Height with a single subtitle row, which is what a new layout starts with.</summary>
     public static double TotalHeight => VideoRowHeight + RowGap + SubtitleRowHeight + RowGap;
 
-    // More groups than this share the last row: a timeline taller than the waveform it sits on
-    // has stopped being a timeline.
-    internal const int MaxGroupTracks = 6;
+    // Keep the waveform usable while allowing every group and overlapping cue its own row.
+    // The host scrolls the rows once they exceed this height instead of merging them.
+    public const double MaxViewportHeight = 260;
 
     // 16:9 at the row height - how much room a frame needs before the next one may start.
     private const double ThumbnailSlotWidth = 96;
@@ -80,7 +80,7 @@ public class TimelineTracks : Control, IDisposable
         0.1, 0.2, 0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 450, 600, 900, 1200, 1800, 3600,
     };
 
-    private sealed record Track(string Key, string Label, bool IsOriginal);
+    private sealed record Track(string Key, string Label, bool IsOriginal, int Lane = 0);
 
     private readonly TimelineThumbnailCache _thumbnails = new();
     private readonly List<SubtitleLineViewModel> _paragraphs = new();
@@ -93,6 +93,8 @@ public class TimelineTracks : Control, IDisposable
 
     private List<Track> _tracks = new() { new Track(string.Empty, string.Empty, false) };
     private readonly Dictionary<string, int> _trackIndexByKey = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<SubtitleLineViewModel, int> _paragraphTracks = new();
+    private Dictionary<SubtitleLineViewModel, int> _originalTracks = new();
     private readonly DispatcherTimer _trackTimer;
     private TimelineTrackGrouping _grouping;
     private bool _showVideoRow = true;
@@ -193,7 +195,7 @@ public class TimelineTracks : Control, IDisposable
         PointerPressed += OnPointerPressed;
         PointerReleased += OnPointerReleased;
         PointerCaptureLost += OnPointerCaptureLost;
-        PointerWheelChanged += (_, e) => Forward(e, null);
+        PointerWheelChanged += OnPointerWheelChanged;
         PointerExited += OnPointerExited;
         Tapped += (_, e) =>
         {
@@ -245,11 +247,11 @@ public class TimelineTracks : Control, IDisposable
             }
 
             _grouping = value;
-            var before = Height;
+            var before = ViewportHeight;
             UpdateTracks();
-            if (Math.Abs(Height - before) > 0.5)
+            if (Math.Abs(ViewportHeight - before) > 0.5)
             {
-                HeightChangedByUser?.Invoke(Height - before);
+                HeightChangedByUser?.Invoke(ViewportHeight - before);
             }
         }
     }
@@ -269,12 +271,12 @@ public class TimelineTracks : Control, IDisposable
             }
 
             _showVideoRow = value;
-            var before = Height;
+            var before = ViewportHeight;
             Height = GetTotalHeight(_tracks.Count, _showVideoRow);
             InvalidateVisual();
-            if (Math.Abs(Height - before) > 0.5)
+            if (Math.Abs(ViewportHeight - before) > 0.5)
             {
-                HeightChangedByUser?.Invoke(Height - before);
+                HeightChangedByUser?.Invoke(ViewportHeight - before);
             }
         }
     }
@@ -286,6 +288,8 @@ public class TimelineTracks : Control, IDisposable
     internal int TrackCount => _tracks.Count;
 
     internal string GetTrackLabel(int index) => _tracks[index].Label;
+
+    public double ViewportHeight => Math.Min(Height, MaxViewportHeight);
 
     private double RowHeight => GetRowHeight(_tracks.Count);
 
@@ -339,7 +343,7 @@ public class TimelineTracks : Control, IDisposable
         _source.PropertyChanged += OnSourcePropertyChanged;
         _source.Rendered += OnSourceRendered;
         _source.SetTimelineTracksHeight(Bounds.Height);
-        _source.IsSameTrack = (a, b) => _grouping == TimelineTrackGrouping.None || GetGroupTrackIndex(a) == GetGroupTrackIndex(b);
+        _source.IsSameTrack = (a, b) => GetParagraphTrackIndex(a) == GetParagraphTrackIndex(b);
         _hooked = true;
     }
 
@@ -401,77 +405,121 @@ public class TimelineTracks : Control, IDisposable
     // ------------------------------------------------------------------ rows
 
     /// <summary>
-    /// Works out the rows from the whole subtitle and resizes the control when their number
-    /// changed. Cheap enough for a timer: one pass collecting distinct keys.
+    /// Groups the whole subtitle, then interval-packs each group into non-overlapping rows.
+    /// Using the whole file keeps rows stable while scrolling and zooming. A held drag freezes
+    /// the assignments so the block and its neighbours cannot jump rows under the pointer.
     /// </summary>
     internal void UpdateTracks()
     {
-        var tracks = new List<Track>();
-        if (_grouping == TimelineTrackGrouping.None)
-        {
-            tracks.Add(new Track(string.Empty, string.Empty, false));
-        }
-        else
-        {
-            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var all = GetAllParagraphs?.Invoke();
-            if (all != null)
-            {
-                for (var i = 0; i < all.Count; i++)
-                {
-                    keys.Add(GetGroupKey(all[i]));
-                }
-            }
-
-            if (keys.Count == 0)
-            {
-                keys.Add(_grouping == TimelineTrackGrouping.Layer ? "0" : string.Empty);
-            }
-
-            var sorted = _grouping == TimelineTrackGrouping.Layer
-                ? keys.OrderBy(static k => int.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : int.MaxValue).ToList()
-                : keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase).ToList();
-
-            foreach (var key in sorted.Take(MaxGroupTracks))
-            {
-                tracks.Add(new Track(key, GetGroupLabel(key), false));
-            }
-
-            if (sorted.Count > MaxGroupTracks)
-            {
-                // The rest shares the last row rather than growing the timeline without limit.
-                tracks[^1] = new Track(tracks[^1].Key, tracks[^1].Label + " ...", false);
-            }
-        }
-
-        if (GetHasOriginal?.Invoke() == true)
-        {
-            if (tracks.Count == 1 && string.IsNullOrEmpty(tracks[0].Label))
-            {
-                tracks[0] = new Track(tracks[0].Key, TextLabel, false);
-            }
-
-            tracks.Add(new Track(string.Empty, OriginalLabel, true));
-        }
-
-        if (tracks.SequenceEqual(_tracks))
+        if (_dragRow != null || _source?.IsPointerDragActive == true)
         {
             return;
         }
 
+        var all = GetAllParagraphs?.Invoke() ?? Array.Empty<SubtitleLineViewModel>();
+        var groups = all.Where(static p => !p.IsReferenceOnly)
+            .GroupBy(GetGroupKey, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+        if (groups.Count == 0)
+        {
+            groups[_grouping == TimelineTrackGrouping.Layer ? "0" : string.Empty] = new();
+        }
+
+        var keys = _grouping == TimelineTrackGrouping.Layer
+            ? groups.Keys.OrderBy(static k => int.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : int.MaxValue)
+            : groups.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase);
+        var tracks = new List<Track>();
+        var paragraphTracks = new Dictionary<SubtitleLineViewModel, int>();
+        var originalTracks = new Dictionary<SubtitleLineViewModel, int>();
+        var hasOriginal = GetHasOriginal?.Invoke() == true;
+        foreach (var key in keys)
+        {
+            var label = _grouping == TimelineTrackGrouping.None
+                ? (hasOriginal ? TextLabel : string.Empty)
+                : GetGroupLabel(key);
+            AddGroupTracks(tracks, key, label, false, groups[key], paragraphTracks,
+                static p => (p.StartTime, p.EndTime));
+        }
+
+        if (hasOriginal)
+        {
+            var readOnlyTimeCodes = GetReadOnlyOriginalTimeCodes?.Invoke();
+            AddGroupTracks(tracks, string.Empty, OriginalLabel, true, all.Where(RowHasOriginalLine), originalTracks,
+                p => GetOriginalTimeCodes(p, readOnlyTimeCodes));
+        }
+
+        var changed = !tracks.SequenceEqual(_tracks) ||
+                      !SameAssignments(_paragraphTracks, paragraphTracks) ||
+                      !SameAssignments(_originalTracks, originalTracks);
+        _paragraphTracks = paragraphTracks;
+        _originalTracks = originalTracks;
         _tracks = tracks;
         _trackIndexByKey.Clear();
         for (var i = 0; i < tracks.Count; i++)
         {
             if (!tracks[i].IsOriginal)
             {
-                _trackIndexByKey[tracks[i].Key] = i;
+                _trackIndexByKey.TryAdd(tracks[i].Key, i);
             }
         }
 
-        Height = GetTotalHeight(tracks.Count, _showVideoRow);
-        InvalidateVisual();
+        if (changed)
+        {
+            Height = GetTotalHeight(tracks.Count, _showVideoRow);
+            InvalidateVisual();
+        }
     }
+
+    private void AddGroupTracks(List<Track> tracks, string key, string label, bool original,
+        IEnumerable<SubtitleLineViewModel> paragraphs, Dictionary<SubtitleLineViewModel, int> assignments,
+        Func<SubtitleLineViewModel, (TimeSpan Start, TimeSpan End)> getTimeCodes)
+    {
+        var firstTrack = tracks.Count;
+        var laneCount = 0;
+        var active = new PriorityQueue<int, long>();
+        var available = new PriorityQueue<int, int>();
+        var ordered = paragraphs.Select(p => (Paragraph: p, Times: getTimeCodes(p)))
+            .OrderBy(static p => p.Times.Start)
+            .ThenByDescending(static p => p.Times.End);
+        foreach (var entry in ordered)
+        {
+            while (active.TryPeek(out _, out var end) && end <= entry.Times.Start.Ticks)
+            {
+                var freeLane = active.Dequeue();
+                available.Enqueue(freeLane, freeLane);
+            }
+
+            var lane = available.TryDequeue(out var nextLane, out _) ? nextLane : laneCount++;
+            assignments[entry.Paragraph] = firstTrack + lane;
+            active.Enqueue(lane, Math.Max(entry.Times.Start.Ticks, entry.Times.End.Ticks));
+        }
+
+        if (laneCount > 1 && string.IsNullOrEmpty(label))
+        {
+            label = TextLabel;
+        }
+
+        for (var lane = 0; lane < Math.Max(1, laneCount); lane++)
+        {
+            tracks.Add(new Track(key, lane == 0 ? label : $"{label} · {lane + 1}", original, lane));
+        }
+    }
+
+    private static bool SameAssignments(Dictionary<SubtitleLineViewModel, int> before, Dictionary<SubtitleLineViewModel, int> after) =>
+        before.Count == after.Count && before.All(p => after.TryGetValue(p.Key, out var track) && track == p.Value);
+
+    private static (TimeSpan Start, TimeSpan End) GetOriginalTimeCodes(SubtitleLineViewModel row,
+        IReadOnlyDictionary<Guid, (TimeSpan Start, TimeSpan End)>? readOnlyTimeCodes) =>
+        readOnlyTimeCodes != null && row.ReferenceParagraphId is { } id && readOnlyTimeCodes.TryGetValue(id, out var times)
+            ? times
+            : (row.EffectiveOriginalStartTime, row.EffectiveOriginalEndTime);
+
+    /// <summary>The physical row of a cue, including its overlap lane within the group.</summary>
+    internal int GetParagraphTrackIndex(SubtitleLineViewModel paragraph) =>
+        _paragraphTracks.TryGetValue(paragraph, out var track) ? track : GetGroupTrackIndex(paragraph);
+
+    private int GetOriginalTrackIndex(SubtitleLineViewModel paragraph) =>
+        _originalTracks.TryGetValue(paragraph, out var track) ? track : -1;
 
     private string GetGroupKey(SubtitleLineViewModel paragraph)
     {
@@ -494,7 +542,7 @@ public class TimelineTracks : Control, IDisposable
         return string.IsNullOrEmpty(key) ? NoneLabel : key;
     }
 
-    /// <summary>The row a subtitle's own text is drawn in (never the original row).</summary>
+    /// <summary>The first row of a subtitle's group, before any overlap lanes.</summary>
     internal int GetGroupTrackIndex(SubtitleLineViewModel paragraph)
     {
         if (_grouping == TimelineTrackGrouping.None)
@@ -507,9 +555,8 @@ public class TimelineTracks : Control, IDisposable
             return index;
         }
 
-        // Beyond MaxGroupTracks, or a key newer than the last look at the subtitle.
-        var last = _tracks.Count - 1;
-        return _tracks[last].IsOriginal ? Math.Max(0, last - 1) : last;
+        // A newly inserted cue is assigned on the next timer tick.
+        return 0;
     }
 
     private Rect GetTrackRect(int index, double width)
@@ -527,7 +574,8 @@ public class TimelineTracks : Control, IDisposable
             return -1;
         }
 
-        return Math.Min(_tracks.Count - 1, (int)((y - top) / (RowHeight + RowGap)));
+        var index = (int)((y - top) / (RowHeight + RowGap));
+        return index < _tracks.Count ? index : -1;
     }
 
     // ------------------------------------------------------------- filmstrip
@@ -740,7 +788,7 @@ public class TimelineTracks : Control, IDisposable
             var x2 = (paragraph.EndTime.TotalSeconds - startSeconds) * pixelsPerSecond;
             if (!(x2 < 0 || x1 > width))
             {
-                DrawBlock(context, paragraph, GetTrackRect(GetGroupTrackIndex(paragraph), width), x1, x2, _selectedRenderSet.Contains(paragraph), false);
+                DrawBlock(context, paragraph, GetTrackRect(GetParagraphTrackIndex(paragraph), width), x1, x2, _selectedRenderSet.Contains(paragraph), false);
             }
         }
 
@@ -771,16 +819,18 @@ public class TimelineTracks : Control, IDisposable
                 continue;
             }
 
-            var (start, end) = readOnlyTimeCodes != null &&
-                               row.ReferenceParagraphId is { } id &&
-                               readOnlyTimeCodes.TryGetValue(id, out var timeCodes)
-                ? timeCodes
-                : (row.EffectiveOriginalStartTime, row.EffectiveOriginalEndTime);
+            var track = GetOriginalTrackIndex(row);
+            if (track < 0)
+            {
+                continue;
+            }
+
+            var (start, end) = GetOriginalTimeCodes(row, readOnlyTimeCodes);
             var x1 = (start.TotalSeconds - startSeconds) * pixelsPerSecond;
             var x2 = (end.TotalSeconds - startSeconds) * pixelsPerSecond;
             if (!(x2 < 0 || x1 > width))
             {
-                DrawBlock(context, row, GetTrackRect(originalTrack, width), x1, x2, _selectedIds.Contains(row.Id), true);
+                DrawBlock(context, row, GetTrackRect(track, width), x1, x2, _selectedIds.Contains(row.Id), true);
             }
         }
     }
@@ -953,6 +1003,21 @@ public class TimelineTracks : Control, IDisposable
             return null;
         }
 
+        if (_tracks[track].IsOriginal)
+        {
+            var timeCodes = GetReadOnlyOriginalTimeCodes?.Invoke();
+            foreach (var row in GetAllParagraphs?.Invoke() ?? Array.Empty<SubtitleLineViewModel>())
+            {
+                var (start, end) = GetOriginalTimeCodes(row, timeCodes);
+                if (GetOriginalTrackIndex(row) == track && seconds >= start.TotalSeconds && seconds <= end.TotalSeconds)
+                {
+                    return row;
+                }
+            }
+
+            return null;
+        }
+
         _source.CopyDisplayableParagraphs(_paragraphs);
         var milliseconds = seconds * 1000.0;
         foreach (var paragraph in _paragraphs)
@@ -968,9 +1033,23 @@ public class TimelineTracks : Control, IDisposable
         return null;
     }
 
-    // Every subtitle has a block in the original row.
     private bool IsInTrack(SubtitleLineViewModel paragraph, int track) =>
-        _tracks[track].IsOriginal || GetGroupTrackIndex(paragraph) == track;
+        _tracks[track].IsOriginal ? GetOriginalTrackIndex(paragraph) == track : GetParagraphTrackIndex(paragraph) == track;
+
+    private void OnPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        var scrollViewer = this.FindAncestorOfType<ScrollViewer>();
+        if (e.KeyModifiers == KeyModifiers.None && e.Delta.Y != 0 &&
+            e.GetPosition(this).Y >= SubtitleRowsTop &&
+            scrollViewer != null && scrollViewer.Extent.Height > scrollViewer.Viewport.Height + 1)
+        {
+            // Let the host scroll a tall stack vertically. The filmstrip and waveform still
+            // scroll time, and modifier-wheel gestures keep the waveform's zoom behaviour.
+            return;
+        }
+
+        Forward(e, null);
+    }
 
     /// <summary>
     /// Hands a pointer event to the waveform. With a position, the waveform's hit test is first
@@ -993,13 +1072,13 @@ public class TimelineTracks : Control, IDisposable
             {
                 source.HitTestFilter = static _ => false;
             }
-            else if (_tracks.Count == 1 || _tracks[track].IsOriginal)
+            else if (_tracks.Count == 1)
             {
                 source.HitTestFilter = null;
             }
             else
             {
-                source.HitTestFilter = p => GetGroupTrackIndex(p) == track;
+                source.HitTestFilter = p => IsInTrack(p, track);
             }
         }
 
@@ -1044,7 +1123,8 @@ public class TimelineTracks : Control, IDisposable
         }
 
         var tolerance = OriginalTimeCodeDrag.EdgeGrabPixels / (source.SampleRate * source.ZoomFactor);
-        return OriginalTimeCodeDrag.HitTest(rows, RowHasOriginalLine, seconds, tolerance, out edge);
+        return OriginalTimeCodeDrag.HitTest(rows, row => RowHasOriginalLine(row) && GetOriginalTrackIndex(row) == track,
+            seconds, tolerance, out edge);
     }
 
     private void ApplyDrag(double x)
