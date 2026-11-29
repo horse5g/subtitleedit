@@ -352,7 +352,9 @@ The rows above the waveform (in layout 14, and in the other layouts with **Show 
 
 - **Video row** — frames from the video (extracted with FFmpeg as they scroll into view), with shot changes marked. Switch it off with **Show video thumbnails** in the waveform's right-click menu; the subtitle rows then move up into its place.
 - **Subtitle rows** — one block per line. Drag a block to move the line, drag its edge to change the start or end time; clicks, snapping, minimum gap, multi-selection and undo all work exactly as on the waveform. The layers button on the waveform toolbar (a regular toolbar item: show, hide or move it with **⋮ → Configure toolbar items...**; also **Group subtitle tracks by** in the waveform's right-click menu) splits the subtitles over several rows, by **layer**, **actor** or **style**, so overlapping lines (two speakers, signs over dialogue) get a row each instead of piling up.
-- **Original row** — shown while an original subtitle is loaded, with the original text of each line.
+- Overlapping cues in the same group are stacked on separate rows. Back-to-back cues reuse rows, and track assignments stay fixed while dragging. All groups remain separate, including files with more than six layers, actors or styles.
+- A tall stack has a vertical scrollbar. The plain mouse wheel over an overflowing subtitle stack scrolls its rows; the filmstrip and waveform still scroll time, and modifier-wheel gestures keep their existing behaviour.
+- **Original row** — shown while an original subtitle is loaded, with the original text of each line. Overlapping original cues are stacked using the original's own time codes.
 
 Because the text has rows of its own, the waveform below shows only the timing of each line (its region, number and duration), not the text.
 

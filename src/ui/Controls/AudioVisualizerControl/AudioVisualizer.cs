@@ -794,6 +794,9 @@ public partial class AudioVisualizer : Control
     /// </summary>
     public bool IsEditingWithPointer => _pointerDragActive || IsPointerEditSettling;
 
+    /// <summary>Whether a pointer edit is still held, before the post-edit settling period.</summary>
+    internal bool IsPointerDragActive => _pointerDragActive;
+
     /// <summary>
     /// The timestamp half of <see cref="IsEditingWithPointer"/> on its own: true for 500 ms after
     /// the last pointer move that rewrote the time codes, whether or not the button is still down.
